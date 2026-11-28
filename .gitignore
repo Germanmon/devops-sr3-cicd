@@ -1,0 +1,6 @@
+.env
+artifacts/
+*.txt
+test-report.md
+__pycache__/
+*.pyc

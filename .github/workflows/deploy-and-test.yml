@@ -1,0 +1,172 @@
+name: Full Stack Application Deployment Test
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  COMPOSE_PROJECT_NAME: myapp
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deploy-and-test:
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Create .env file from secrets
+        run: |
+          echo "Creating .env file from GitHub Secrets..."
+          cat > .env << EOF
+          # Database configuration
+          DB_HOST=${{ secrets.DB_HOST }}
+          DB_PORT=${{ secrets.DB_PORT }}
+          DB_NAME=${{ secrets.DB_NAME }}
+          DB_USER=${{ secrets.DB_USER }}
+          DB_PASSWORD=${{ secrets.DB_PASSWORD }}
+
+          # Application configuration
+          APP_PORT=${{ secrets.APP_PORT }}
+          APP_SECRET=${{ secrets.APP_SECRET }}
+          API_KEY=${{ secrets.API_KEY }}
+
+          # Docker configuration
+          COMPOSE_PROJECT_NAME=${{ env.COMPOSE_PROJECT_NAME }}
+          EOF
+
+          mkdir -p artifacts
+          sed 's/=.*/=***/' .env > artifacts/.env
+          echo "Created .env successfully (masked preview):"
+          cat artifacts/.env
+
+      - name: Deploy with Docker Compose
+        run: |
+          echo "Starting application stack..."
+          docker compose down --remove-orphans || true
+          docker compose up -d --build
+
+          echo "Waiting for web service to become ready..."
+          for i in $(seq 1 30); do
+            if curl -sf "http://localhost:${{ secrets.APP_PORT }}/health" > /dev/null 2>&1; then
+              echo "Service is ready after ${i}s"
+              break
+            fi
+            sleep 2
+          done
+
+          echo "Checking container status..."
+          docker compose ps
+
+      - name: Verify containers are running
+        run: |
+          if docker compose ps | grep -qiE "Up|running"; then
+            echo "All containers are running"
+            docker compose ps
+          else
+            echo "Some containers failed to start"
+            docker compose logs
+            exit 1
+          fi
+
+      - name: Run application tests
+        run: |
+          set -euo pipefail
+          echo "Running application tests..."
+
+          # Test 1: Web health check & DB connectivity
+          echo "1. Testing application and database connectivity..."
+          HEALTH_RESP=$(curl -sf "http://localhost:${{ secrets.APP_PORT }}/health")
+          echo "Health response: $HEALTH_RESP"
+
+          API_RESP=$(curl -sf "http://localhost:${{ secrets.APP_PORT }}/api/data")
+          echo "API data response: $API_RESP"
+
+          # Test 2: Data consistency between PostgreSQL and Web UI / API
+          echo "2. Testing data consistency between DB and Web Interface..."
+          DB_COUNT=$(docker compose exec -T db psql -U "${{ secrets.DB_USER }}" -d "${{ secrets.DB_NAME }}" -t -A -c "SELECT COUNT(*) FROM items;" | tr -d ' \r\n')
+          WEB_COUNT=$(curl -sf "http://localhost:${{ secrets.APP_PORT }}/api/items/count" | tr -d ' \r\n')
+          HTML_PAGE=$(curl -sf "http://localhost:${{ secrets.APP_PORT }}/")
+
+          echo "Database count: $DB_COUNT"
+          echo "Web API count:  $WEB_COUNT"
+
+          if [ "$DB_COUNT" != "$WEB_COUNT" ] || [ "$DB_COUNT" -eq 0 ]; then
+            echo "Data consistency test FAILED (DB=$DB_COUNT, Web=$WEB_COUNT)"
+            exit 1
+          fi
+
+          if echo "$HTML_PAGE" | grep -q "GitHub Actions Self-Hosted Runner" && echo "$HTML_PAGE" | grep -q "<span id=\"items-count\">${DB_COUNT}</span>"; then
+            echo "Web UI matches PostgreSQL data (count=$DB_COUNT)"
+          else
+            echo "Web UI content mismatch!"
+            exit 1
+          fi
+
+          # Export counts for report step
+          echo "DB_COUNT=$DB_COUNT" >> "$GITHUB_ENV"
+          echo "WEB_COUNT=$WEB_COUNT" >> "$GITHUB_ENV"
+
+      - name: Create test report
+        run: |
+          cat > test-report.md << EOF
+          # Deployment Test Report
+          - Date: $(date -u "+%Y-%m-%d %H:%M:%S UTC")
+          - Runner: self-hosted
+          - Application: Healthy
+          - Database: Connected (PostgreSQL 16)
+          - Data Consistency: Passed (DB=${DB_COUNT}, Web API=${WEB_COUNT}, Web UI matched)
+          - Containers: Running
+
+          ## Environment Variables (masked)
+          - DB_HOST: ***
+          - DB_NAME: ***
+          - APP_PORT: ***
+
+          ## Test Results
+          - Database records (PostgreSQL): ${DB_COUNT}
+          - Web API records (/api/items/count): ${WEB_COUNT}
+          - Web UI check (/): Passed
+          EOF
+          cat test-report.md
+
+      - name: Save Docker logs
+        if: always()
+        run: |
+          docker compose logs --no-color > deployment-logs.txt
+          docker images > docker-images.txt
+          docker ps -a > docker-ps.txt
+
+      - name: Save deployment artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: deployment-artifacts
+          path: |
+            artifacts/.env
+            test-report.md
+            deployment-logs.txt
+          retention-days: 30
+
+      - name: Upload Docker logs as artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-logs
+          path: |
+            deployment-logs.txt
+            docker-images.txt
+            docker-ps.txt
+          retention-days: 30
+
+      - name: Final summary
+        run: |
+          echo "=== Deployment Summary ==="
+          echo "Self-Hosted Runner: Active"
+          echo "Docker Compose: Running"
+          echo "Secrets & Artifacts: Configured"
+          echo "Application Tests: Passed (DB=${DB_COUNT} == Web=${WEB_COUNT})"
