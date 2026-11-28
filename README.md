@@ -1,15 +1,8 @@
-# DevOps СР-3: Full-Stack CI/CD с GitHub Actions и Self-Hosted Runner
+# Практическое задание 3 (СР) — Введение в девопс
 
-Учебный проект для Практического задания 3 (СР) по дисциплине «Введение в девопс» (РТУ МИРЭА).
+Веб-приложение (Flask + PostgreSQL 16) с развёртыванием через Docker Compose и CI/CD пайплайном в GitHub Actions на self-hosted раннере.
 
-## Стек
-- **Web-приложение:** Python 3.12 + Flask + Gunicorn (`/`, `/health`, `/api/data`, `/api/items/count`)
-- **База данных:** PostgreSQL 16 (`postgres:16-alpine`)
-- **Оркестрация:** Docker Compose (`docker-compose.yml`)
-- **CI/CD:** GitHub Actions на `self-hosted` раннере (`.github/workflows/deploy-and-test.yml`)
-
-## Реализованные критерии (10/10)
-1. **Self-Hosted Runner:** регистрация, статус Online, `runs-on: self-hosted`.
-2. **Docker Compose:** автоматическая сборка, `docker compose up -d`, проверка `docker compose ps`.
-3. **Secrets и Artifacts:** передача секретов в `.env`, публикация артефактов (`artifacts/.env` без значений секретов, `test-report.md`, `deployment-logs.txt`, `docker-ps.txt`, `docker-images.txt`).
-4. **Тестирование:** проверка `/health`, `/api/data` и сверка количества и содержимого записей напрямую из PostgreSQL с веб-API и веб-интерфейсом.
+## Состав проекта
+- `app/` — приложение Flask (`app.py`, `Dockerfile`, `requirements.txt`) с эндпоинтами `/`, `/health`, `/api/data` (проверка `X-API-Key`), `/api/items/count`.
+- `docker-compose.yml` — запуск PostgreSQL 16 и веб-сервиса с загрузкой параметров из `.env`.
+- `.github/workflows/deploy-and-test.yml` — сборка `.env` из GitHub Secrets, деплой стека, проверка согласованности БД/API/HTML и выгрузка артефактов.

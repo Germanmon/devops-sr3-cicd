@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 env:
-  COMPOSE_PROJECT_NAME: myapp
+  COMPOSE_PROJECT_NAME: sr3stack
 
 defaults:
   run:
@@ -22,7 +22,6 @@ jobs:
 
       - name: Create .env file from secrets
         run: |
-          echo "Creating .env file from GitHub Secrets..."
           cat > .env << EOF
           # Database configuration
           DB_HOST=${{ secrets.DB_HOST }}
@@ -42,31 +41,29 @@ jobs:
 
           mkdir -p artifacts
           sed 's/=.*/=***/' .env > artifacts/.env
-          echo "Created .env successfully (masked preview):"
+          echo "Created .env (masked):"
           cat artifacts/.env
 
       - name: Deploy with Docker Compose
         run: |
-          echo "Starting application stack..."
-          docker compose down --remove-orphans || true
+          docker compose down -v --remove-orphans || true
           docker compose up -d --build
 
-          echo "Waiting for web service to become ready..."
           for i in $(seq 1 30); do
             if curl -sf "http://localhost:${{ secrets.APP_PORT }}/health" > /dev/null 2>&1; then
-              echo "Service is ready after ${i}s"
+              elapsed=$(( (i - 1) * 2 ))
+              echo "Service is ready after ${elapsed}s"
               break
             fi
             sleep 2
           done
 
-          echo "Checking container status..."
           docker compose ps
 
       - name: Verify containers are running
         run: |
           if docker compose ps | grep -qiE "Up|running"; then
-            echo "All containers are running"
+            echo "Containers are running"
             docker compose ps
           else
             echo "Some containers failed to start"
@@ -77,40 +74,32 @@ jobs:
       - name: Run application tests
         run: |
           set -euo pipefail
-          echo "Running application tests..."
 
-          # Test 1: Web health check & DB connectivity
-          echo "1. Testing application and database connectivity..."
+          echo "1. Health and API key check"
           HEALTH_RESP=$(curl -sf "http://localhost:${{ secrets.APP_PORT }}/health")
-          echo "Health response: $HEALTH_RESP"
+          echo "Health: $HEALTH_RESP"
 
-          API_RESP=$(curl -sf "http://localhost:${{ secrets.APP_PORT }}/api/data")
-          echo "API data response: $API_RESP"
+          API_RESP=$(curl -sf -H "X-API-Key: ${{ secrets.API_KEY }}" "http://localhost:${{ secrets.APP_PORT }}/api/data")
+          echo "API data: $API_RESP"
 
-          # Test 2: Data consistency between PostgreSQL and Web UI / API
-          echo "2. Testing data consistency between DB and Web Interface..."
+          echo "2. DB vs Web API and HTML table consistency check"
           DB_COUNT=$(docker compose exec -T db psql -U "${{ secrets.DB_USER }}" -d "${{ secrets.DB_NAME }}" -t -A -c "SELECT COUNT(*) FROM items;" | tr -d ' \r\n')
           WEB_COUNT=$(curl -sf "http://localhost:${{ secrets.APP_PORT }}/api/items/count" | tr -d ' \r\n')
-          HTML_PAGE=$(curl -sf "http://localhost:${{ secrets.APP_PORT }}/")
+          HTML_ROWS=$(curl -sf "http://localhost:${{ secrets.APP_PORT }}/" | grep -c 'data-row="item"')
 
-          echo "Database count: $DB_COUNT"
-          echo "Web API count:  $WEB_COUNT"
+          echo "PostgreSQL items count: $DB_COUNT"
+          echo "Web API items count:    $WEB_COUNT"
+          echo "HTML table rows count:  $HTML_ROWS"
 
-          if [ "$DB_COUNT" != "$WEB_COUNT" ] || [ "$DB_COUNT" -eq 0 ]; then
-            echo "Data consistency test FAILED (DB=$DB_COUNT, Web=$WEB_COUNT)"
+          if [ "$DB_COUNT" != "$WEB_COUNT" ] || [ "$DB_COUNT" != "$HTML_ROWS" ] || [ "$DB_COUNT" -eq 0 ]; then
+            echo "Data consistency test FAILED"
             exit 1
           fi
 
-          if echo "$HTML_PAGE" | grep -q "GitHub Actions Self-Hosted Runner" && echo "$HTML_PAGE" | grep -q "<span id=\"items-count\">${DB_COUNT}</span>"; then
-            echo "Web UI matches PostgreSQL data (count=$DB_COUNT)"
-          else
-            echo "Web UI content mismatch!"
-            exit 1
-          fi
-
-          # Export counts for report step
+          echo "Data consistency test PASSED"
           echo "DB_COUNT=$DB_COUNT" >> "$GITHUB_ENV"
           echo "WEB_COUNT=$WEB_COUNT" >> "$GITHUB_ENV"
+          echo "HTML_ROWS=$HTML_ROWS" >> "$GITHUB_ENV"
 
       - name: Create test report
         run: |
@@ -120,18 +109,8 @@ jobs:
           - Runner: self-hosted
           - Application: Healthy
           - Database: Connected (PostgreSQL 16)
-          - Data Consistency: Passed (DB=${DB_COUNT}, Web API=${WEB_COUNT}, Web UI matched)
+          - Data Consistency: Passed (DB=${DB_COUNT}, API=${WEB_COUNT}, HTML rows=${HTML_ROWS})
           - Containers: Running
-
-          ## Environment Variables (masked)
-          - DB_HOST: ***
-          - DB_NAME: ***
-          - APP_PORT: ***
-
-          ## Test Results
-          - Database records (PostgreSQL): ${DB_COUNT}
-          - Web API records (/api/items/count): ${WEB_COUNT}
-          - Web UI check (/): Passed
           EOF
           cat test-report.md
 
@@ -166,8 +145,4 @@ jobs:
 
       - name: Final summary
         run: |
-          echo "=== Deployment Summary ==="
-          echo "Self-Hosted Runner: Active"
-          echo "Docker Compose: Running"
-          echo "Secrets & Artifacts: Configured"
-          echo "Application Tests: Passed (DB=${DB_COUNT} == Web=${WEB_COUNT})"
+          echo "Deployment finished: DB=${DB_COUNT}, API=${WEB_COUNT}, HTML=${HTML_ROWS}"

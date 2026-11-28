@@ -21,9 +21,6 @@ services:
     restart: unless-stopped
     env_file:
       - .env
-    environment:
-      INTERNAL_DB_HOST: db
-      INTERNAL_DB_PORT: 5432
     ports:
       - "${APP_PORT}:${APP_PORT}"
     depends_on:

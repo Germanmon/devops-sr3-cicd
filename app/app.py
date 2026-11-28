@@ -1,54 +1,55 @@
 import os
 import time
-from flask import Flask, jsonify, render_template_string
+from flask import Flask, jsonify, render_template_string, request
 import psycopg2
 from psycopg2.extras import RealDictCursor
 
 app = Flask(__name__)
-app.config["SECRET_KEY"] = os.environ.get("APP_SECRET", "default-secret")
+app.config["SECRET_KEY"] = os.environ.get("APP_SECRET", "dev-secret")
 
-DB_HOST = os.environ.get("INTERNAL_DB_HOST", os.environ.get("DB_HOST", "db"))
-DB_PORT = int(os.environ.get("INTERNAL_DB_PORT", os.environ.get("DB_PORT", "5432")))
+DB_HOST = os.environ.get("DB_HOST", "db")
+DB_PORT = int(os.environ.get("DB_PORT", "5432"))
 DB_NAME = os.environ.get("DB_NAME", "myapp")
 DB_USER = os.environ.get("DB_USER", "app_user")
 DB_PASSWORD = os.environ.get("DB_PASSWORD", "secure_password")
 APP_PORT = int(os.environ.get("APP_PORT", "3000"))
+API_KEY = os.environ.get("API_KEY", "")
 
-SEED_ITEMS = [
-    ("GitHub Actions Self-Hosted Runner", "CI/CD"),
-    ("Docker Compose Full-Stack", "Containers"),
-    ("GitHub Secrets & .env", "Security"),
-    ("PostgreSQL Integration Test", "Database"),
-    ("Build & Deployment Artifacts", "Artifacts"),
+INITIAL_ITEMS = [
+    ("Сервер базы данных PostgreSQL", "Серверы"),
+    ("Веб-сервер приложений Flask", "Серверы"),
+    ("Коммутатор доступа L2", "Сеть"),
+    ("Маршрутизатор пограничный", "Сеть"),
+    ("Хранилище резервных копий", "Хранение"),
 ]
 
 HTML_TEMPLATE = """<!doctype html>
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <title>DevOps SR-3 — Full-Stack CI/CD App</title>
+  <title>Учёт узлов инфраструктуры</title>
   <style>
-    body { font-family: 'Segoe UI', system-ui, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 32px; }
-    .container { max-width: 860px; margin: 0 auto; }
-    h1 { color: #38bdf8; margin-bottom: 8px; }
-    .badge { display: inline-block; background: #065f46; color: #a7f3d0; padding: 4px 12px; border-radius: 999px; font-size: 14px; margin-bottom: 24px; }
-    table { width: 100%; border-collapse: collapse; background: #1e293b; border-radius: 10px; overflow: hidden; }
-    th, td { padding: 12px 16px; text-align: left; border-bottom: 1px solid #334155; }
-    th { background: #334155; color: #f8fafc; font-weight: 600; }
-    .meta { margin-top: 20px; color: #94a3b8; font-size: 13px; }
+    body { font-family: Arial, sans-serif; background: #f8f9fa; color: #212529; margin: 0; padding: 28px; }
+    .wrap { max-width: 820px; margin: 0 auto; background: #fff; padding: 24px; border: 1px solid #dee2e6; border-radius: 6px; }
+    h1 { font-size: 22px; margin: 0 0 8px; }
+    .status { font-size: 14px; color: #198754; margin-bottom: 18px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { padding: 10px 12px; text-align: left; border: 1px solid #dee2e6; }
+    th { background: #e9ecef; }
+    .footer { margin-top: 16px; font-size: 12px; color: #6c757d; }
   </style>
 </head>
 <body>
-  <div class="container">
-    <h1>DevOps SR-3: CI/CD Full-Stack Application</h1>
-    <div class="badge">PostgreSQL Connected &bull; Total items: <span id="items-count">{{ items|length }}</span></div>
+  <div class="wrap">
+    <h1>Учёт узлов инфраструктуры</h1>
+    <div class="status">БД подключена ({{ db_name }}) &bull; Всего записей: <span id="items-count">{{ items|length }}</span></div>
     <table>
       <thead>
-        <tr><th>ID</th><th>Название</th><th>Категория</th><th>Создано</th></tr>
+        <tr><th>ID</th><th>Наименование</th><th>Категория</th><th>Дата добавления</th></tr>
       </thead>
       <tbody>
         {% for item in items %}
-        <tr>
+        <tr data-row="item">
           <td>{{ item.id }}</td>
           <td>{{ item.title }}</td>
           <td>{{ item.category }}</td>
@@ -57,7 +58,7 @@ HTML_TEMPLATE = """<!doctype html>
         {% endfor %}
       </tbody>
     </table>
-    <div class="meta">Database: {{ db_name }} &bull; Port: {{ app_port }} &bull; API endpoints: /health, /api/data, /api/items/count</div>
+    <div class="footer">Эндпоинты: /health, /api/data (X-API-Key), /api/items/count</div>
   </div>
 </body>
 </html>
@@ -74,7 +75,7 @@ def get_conn():
     )
 
 
-def init_db(retries: int = 15, delay: float = 1.5):
+def init_db(retries: int = 10, delay: float = 1.5):
     last_err = None
     for _ in range(retries):
         try:
@@ -84,24 +85,22 @@ def init_db(retries: int = 15, delay: float = 1.5):
                         """
                         CREATE TABLE IF NOT EXISTS items (
                             id SERIAL PRIMARY KEY,
-                            title TEXT NOT NULL,
+                            title TEXT NOT NULL UNIQUE,
                             category TEXT NOT NULL,
                             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                         );
                         """
                     )
-                    cur.execute("SELECT COUNT(*) FROM items;")
-                    if cur.fetchone()[0] == 0:
-                        cur.executemany(
-                            "INSERT INTO items (title, category) VALUES (%s, %s);",
-                            SEED_ITEMS,
-                        )
+                    cur.executemany(
+                        "INSERT INTO items (title, category) VALUES (%s, %s) ON CONFLICT (title) DO NOTHING;",
+                        INITIAL_ITEMS,
+                    )
                 conn.commit()
             return
         except Exception as exc:
             last_err = exc
             time.sleep(delay)
-    raise RuntimeError(f"Failed to initialize PostgreSQL: {last_err}")
+    raise RuntimeError(f"PostgreSQL init failed: {last_err}")
 
 
 init_db()
@@ -111,11 +110,9 @@ init_db()
 def index():
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT id, title, category, created_at FROM items ORDER BY id;")
+            cur.execute("SELECT id, title, category, to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') AS created_at FROM items ORDER BY id;")
             items = cur.fetchall()
-    return render_template_string(
-        HTML_TEMPLATE, items=items, db_name=DB_NAME, app_port=APP_PORT
-    )
+    return render_template_string(HTML_TEMPLATE, items=items, db_name=DB_NAME)
 
 
 @app.route("/health")
@@ -129,6 +126,8 @@ def health():
 
 @app.route("/api/data")
 def api_data():
+    if API_KEY and request.headers.get("X-API-Key") != API_KEY:
+        return jsonify({"error": "invalid api key"}), 401
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT id, title, category, created_at::text FROM items ORDER BY id;")
